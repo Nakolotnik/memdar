@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -20,6 +20,14 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Commands {
     Run(RunArgs),
+    /// Inspect the lowest available memory in a recent window or a specific local time.
+    Rewind {
+        #[arg(long, default_value = "1h")]
+        since: String,
+        /// Local time today (HH:MM).
+        #[arg(long)]
+        at: Option<String>,
+    },
     Report(ReportArgs),
     Leaks(LeaksArgs),
     Top(TopArgs),
@@ -87,7 +95,8 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
     if s.is_empty() {
         bail!("Empty duration string");
     }
-    let (num_part, unit) = s.split_at(s.len() - 1);
+    let unit_start = s.char_indices().last().map_or(0, |(i, _)| i);
+    let (num_part, unit) = s.split_at(unit_start);
     let n: u64 = num_part.parse().context("Invalid duration number")?;
     let secs = match unit {
         "s" => n,
@@ -95,7 +104,34 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
         "h" => n * 3600,
         "d" => n * 86400,
         "w" => n * 604800,
-        _ => bail!("Unknown duration unit: '{}'. Use s, m, h, d, w", unit),
+        _ => bail!("Unknown duration unit: '{unit}'. Use s, m, h, d, w"),
     };
     Ok(Duration::from_secs(secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_duration;
+    use std::time::Duration;
+
+    #[test]
+    fn parses_units() {
+        assert_eq!(parse_duration("30s").unwrap(), Duration::from_secs(30));
+        assert_eq!(parse_duration("15m").unwrap(), Duration::from_secs(900));
+        assert_eq!(parse_duration("24H").unwrap(), Duration::from_secs(86400));
+        assert_eq!(
+            parse_duration(" 14d ").unwrap(),
+            Duration::from_secs(14 * 86400)
+        );
+        assert_eq!(parse_duration("1w").unwrap(), Duration::from_secs(604800));
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert!(parse_duration("").is_err());
+        assert!(parse_duration("10").is_err());
+        assert!(parse_duration("xh").is_err());
+        assert!(parse_duration("5y").is_err());
+        assert!(parse_duration("д").is_err());
+    }
 }

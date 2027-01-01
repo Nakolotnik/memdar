@@ -1,3 +1,4 @@
+use crate::text::clip;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
@@ -11,6 +12,8 @@ pub struct ProcessSample {
     pub cmdline: String,
     pub state: String,
     pub is_zombie: bool,
+    pub start_ticks: Option<u64>,
+    pub measured_pss: bool,
     pub rss_kb: u64,
     pub pss_kb: u64,
     pub swap_kb: u64,
@@ -28,13 +31,13 @@ fn read_proc_file(path: &str) -> Option<String> {
 }
 
 pub fn read_comm(pid: u32) -> String {
-    read_proc_file(&format!("/proc/{}/comm", pid))
+    read_proc_file(&format!("/proc/{pid}/comm"))
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|| "?".to_string())
 }
 
 pub fn read_cmdline(pid: u32) -> String {
-    let mut file = match File::open(format!("/proc/{}/cmdline", pid)) {
+    let mut file = match File::open(format!("/proc/{pid}/cmdline")) {
         Ok(f) => f,
         Err(_) => return String::new(),
     };
@@ -49,11 +52,7 @@ pub fn read_cmdline(pid: u32) -> String {
         .collect();
 
     let joined = parts.join(" ");
-    if joined.len() > 150 {
-        joined[..150].to_string()
-    } else {
-        joined
-    }
+    clip(&joined, 150).to_string()
 }
 
 pub fn read_status_fields(pid: u32) -> (String, u32, bool, Option<u64>, u64) {
@@ -63,7 +62,7 @@ pub fn read_status_fields(pid: u32) -> (String, u32, bool, Option<u64>, u64) {
     let mut rss = None;
     let mut swap = 0;
 
-    if let Some(content) = read_proc_file(&format!("/proc/{}/status", pid)) {
+    if let Some(content) = read_proc_file(&format!("/proc/{pid}/status")) {
         for line in content.lines() {
             if line.starts_with("State:") {
                 let parts: Vec<&str> = line.split_whitespace().collect();
@@ -74,11 +73,19 @@ pub fn read_status_fields(pid: u32) -> (String, u32, bool, Option<u64>, u64) {
                     }
                 }
             } else if line.starts_with("PPid:") {
-                ppid = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                ppid = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
             } else if line.starts_with("VmRSS:") {
                 rss = line.split_whitespace().nth(1).and_then(|v| v.parse().ok());
             } else if line.starts_with("VmSwap:") {
-                swap = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                swap = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
             }
         }
     }
@@ -86,7 +93,7 @@ pub fn read_status_fields(pid: u32) -> (String, u32, bool, Option<u64>, u64) {
 }
 
 pub fn read_pss_kb(pid: u32) -> Option<u64> {
-    if let Some(content) = read_proc_file(&format!("/proc/{}/smaps_rollup", pid)) {
+    if let Some(content) = read_proc_file(&format!("/proc/{pid}/smaps_rollup")) {
         for line in content.lines() {
             if line.starts_with("Pss:") {
                 return line.split_whitespace().nth(1).and_then(|v| v.parse().ok());
@@ -97,18 +104,18 @@ pub fn read_pss_kb(pid: u32) -> Option<u64> {
 }
 
 pub fn read_oom_score(pid: u32) -> u32 {
-    read_proc_file(&format!("/proc/{}/oom_score", pid))
+    read_proc_file(&format!("/proc/{pid}/oom_score"))
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0)
 }
 
 pub fn read_cgroup_tag(pid: u32) -> String {
-    if let Some(content) = read_proc_file(&format!("/proc/{}/cgroup", pid)) {
+    if let Some(content) = read_proc_file(&format!("/proc/{pid}/cgroup")) {
         for line in content.lines() {
             if line.contains("docker/") {
                 if let Some(id) = line.split("docker/").nth(1) {
                     let short_id = &id[..12.min(id.len())];
-                    return format!("docker:{}", short_id);
+                    return format!("docker:{short_id}");
                 }
             } else if line.contains("kubepods") {
                 return "k8s:pod".to_string();
@@ -136,6 +143,14 @@ pub fn collect_samples() -> Vec<ProcessSample> {
         if let Ok(name) = entry.file_name().into_string() {
             if let Ok(pid) = name.parse::<u32>() {
                 let (state, ppid, is_zombie, rss_opt, swap_kb) = read_status_fields(pid);
+                let start_ticks = read_proc_file(&format!("/proc/{pid}/stat")).and_then(|s| {
+                    s.rsplit_once(')')?
+                        .1
+                        .split_whitespace()
+                        .nth(19)?
+                        .parse()
+                        .ok()
+                });
                 let comm = read_comm(pid);
                 comm_map.insert(pid, comm.clone());
 
@@ -151,6 +166,8 @@ pub fn collect_samples() -> Vec<ProcessSample> {
                         cmdline: "<defunct zombie>".to_string(),
                         state: "Z".to_string(),
                         is_zombie: true,
+                        start_ticks,
+                        measured_pss: false,
                         rss_kb: 0,
                         pss_kb: 0,
                         swap_kb: 0,
@@ -163,7 +180,8 @@ pub fn collect_samples() -> Vec<ProcessSample> {
                 }
 
                 if let Some(rss) = rss_opt {
-                    let pss = read_pss_kb(pid).unwrap_or(rss);
+                    let measured = read_pss_kb(pid);
+                    let pss = measured.unwrap_or(rss);
                     raw_samples.push(ProcessSample {
                         pid,
                         ppid,
@@ -172,6 +190,8 @@ pub fn collect_samples() -> Vec<ProcessSample> {
                         cmdline: read_cmdline(pid),
                         state,
                         is_zombie: false,
+                        start_ticks,
+                        measured_pss: measured.is_some(),
                         rss_kb: rss,
                         pss_kb: pss,
                         swap_kb,
@@ -186,7 +206,10 @@ pub fn collect_samples() -> Vec<ProcessSample> {
     }
 
     for s in &mut raw_samples {
-        s.parent_comm = comm_map.get(&s.ppid).cloned().unwrap_or_else(|| "init/kernel".to_string());
+        s.parent_comm = comm_map
+            .get(&s.ppid)
+            .cloned()
+            .unwrap_or_else(|| "init/kernel".to_string());
     }
 
     let mut tree: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -197,7 +220,11 @@ pub fn collect_samples() -> Vec<ProcessSample> {
         pss_by_pid.insert(s.pid, s.pss_kb);
     }
 
-    fn calculate_subtree(pid: u32, tree: &HashMap<u32, Vec<u32>>, pss_map: &HashMap<u32, u64>) -> (u64, usize) {
+    fn calculate_subtree(
+        pid: u32,
+        tree: &HashMap<u32, Vec<u32>>,
+        pss_map: &HashMap<u32, u64>,
+    ) -> (u64, usize) {
         let mut total_pss = *pss_map.get(&pid).unwrap_or(&0);
         let mut total_children = 0;
 
