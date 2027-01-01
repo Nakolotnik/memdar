@@ -119,18 +119,18 @@ pub fn read_cgroup_tag(pid: u32) -> String {
                 }
             } else if line.contains("kubepods") {
                 return "k8s:pod".to_string();
-            } else if line.contains("system.slice/") {
-                if let Some(svc) = line.split("system.slice/").nth(1) {
-                    let name = svc.split('/').next().unwrap_or(svc);
-                    return format!("sysd:{}", name.trim_end_matches(".service"));
-                }
+            } else if line.contains("system.slice/")
+                && let Some(svc) = line.split("system.slice/").nth(1)
+            {
+                let name = svc.split('/').next().unwrap_or(svc);
+                return format!("sysd:{}", name.trim_end_matches(".service"));
             }
         }
     }
     "host".to_string()
 }
 
-pub fn collect_samples() -> Vec<ProcessSample> {
+pub fn collect_samples(include_cmdline: bool) -> Vec<ProcessSample> {
     let mut raw_samples = Vec::new();
     let proc_dir = match fs::read_dir("/proc") {
         Ok(dir) => dir,
@@ -140,67 +140,71 @@ pub fn collect_samples() -> Vec<ProcessSample> {
     let mut comm_map: HashMap<u32, String> = HashMap::new();
 
     for entry in proc_dir.flatten() {
-        if let Ok(name) = entry.file_name().into_string() {
-            if let Ok(pid) = name.parse::<u32>() {
-                let (state, ppid, is_zombie, rss_opt, swap_kb) = read_status_fields(pid);
-                let start_ticks = read_proc_file(&format!("/proc/{pid}/stat")).and_then(|s| {
-                    s.rsplit_once(')')?
-                        .1
-                        .split_whitespace()
-                        .nth(19)?
-                        .parse()
-                        .ok()
+        if let Ok(name) = entry.file_name().into_string()
+            && let Ok(pid) = name.parse::<u32>()
+        {
+            let (state, ppid, is_zombie, rss_opt, swap_kb) = read_status_fields(pid);
+            let start_ticks = read_proc_file(&format!("/proc/{pid}/stat")).and_then(|s| {
+                s.rsplit_once(')')?
+                    .1
+                    .split_whitespace()
+                    .nth(19)?
+                    .parse()
+                    .ok()
+            });
+            let comm = read_comm(pid);
+            comm_map.insert(pid, comm.clone());
+
+            let oom_score = read_oom_score(pid);
+            let cgroup_tag = read_cgroup_tag(pid);
+
+            if is_zombie {
+                raw_samples.push(ProcessSample {
+                    pid,
+                    ppid,
+                    parent_comm: String::new(),
+                    comm,
+                    cmdline: "<defunct zombie>".to_string(),
+                    state: "Z".to_string(),
+                    is_zombie: true,
+                    start_ticks,
+                    measured_pss: false,
+                    rss_kb: 0,
+                    pss_kb: 0,
+                    swap_kb: 0,
+                    oom_score,
+                    cgroup_tag,
+                    subtree_pss_kb: 0,
+                    children_count: 0,
                 });
-                let comm = read_comm(pid);
-                comm_map.insert(pid, comm.clone());
+                continue;
+            }
 
-                let oom_score = read_oom_score(pid);
-                let cgroup_tag = read_cgroup_tag(pid);
-
-                if is_zombie {
-                    raw_samples.push(ProcessSample {
-                        pid,
-                        ppid,
-                        parent_comm: String::new(),
-                        comm,
-                        cmdline: "<defunct zombie>".to_string(),
-                        state: "Z".to_string(),
-                        is_zombie: true,
-                        start_ticks,
-                        measured_pss: false,
-                        rss_kb: 0,
-                        pss_kb: 0,
-                        swap_kb: 0,
-                        oom_score,
-                        cgroup_tag,
-                        subtree_pss_kb: 0,
-                        children_count: 0,
-                    });
-                    continue;
-                }
-
-                if let Some(rss) = rss_opt {
-                    let measured = read_pss_kb(pid);
-                    let pss = measured.unwrap_or(rss);
-                    raw_samples.push(ProcessSample {
-                        pid,
-                        ppid,
-                        parent_comm: String::new(),
-                        comm,
-                        cmdline: read_cmdline(pid),
-                        state,
-                        is_zombie: false,
-                        start_ticks,
-                        measured_pss: measured.is_some(),
-                        rss_kb: rss,
-                        pss_kb: pss,
-                        swap_kb,
-                        oom_score,
-                        cgroup_tag,
-                        subtree_pss_kb: pss,
-                        children_count: 0,
-                    });
-                }
+            if let Some(rss) = rss_opt {
+                let measured = read_pss_kb(pid);
+                let pss = measured.unwrap_or(rss);
+                raw_samples.push(ProcessSample {
+                    pid,
+                    ppid,
+                    parent_comm: String::new(),
+                    comm,
+                    cmdline: if include_cmdline {
+                        read_cmdline(pid)
+                    } else {
+                        String::new()
+                    },
+                    state,
+                    is_zombie: false,
+                    start_ticks,
+                    measured_pss: measured.is_some(),
+                    rss_kb: rss,
+                    pss_kb: pss,
+                    swap_kb,
+                    oom_score,
+                    cgroup_tag,
+                    subtree_pss_kb: pss,
+                    children_count: 0,
+                });
             }
         }
     }

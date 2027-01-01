@@ -12,14 +12,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub fn run(args: RunArgs, db_path: &Path) -> Result<()> {
-    let mut conn = db::connect(db_path)?;
     let retain = parse_duration(&args.retain)?;
-    let interval = Duration::from_secs_f64(args.interval);
+    let interval = Duration::try_from_secs_f64(args.interval)?;
+    anyhow::ensure!(!interval.is_zero(), "Interval must be positive");
+    let mut conn = db::connect(db_path)?;
+    if args.once {
+        let samples = procfs::collect_samples(args.include_cmdline);
+        anyhow::ensure!(!samples.is_empty(), "No readable processes in /proc");
+        db::insert_samples(&mut conn, &samples)?;
+        println!("Recorded {} processes", samples.len());
+        return Ok(());
+    }
 
     let running = Arc::new(AtomicBool::new(true));
     let r = running.clone();
+    let sampler = std::thread::current();
     ctrlc::set_handler(move || {
         r.store(false, Ordering::SeqCst);
+        sampler.unpark();
     })?;
 
     println!(
@@ -30,23 +40,23 @@ pub fn run(args: RunArgs, db_path: &Path) -> Result<()> {
 
     while running.load(Ordering::SeqCst) {
         let start = Instant::now();
-        let samples = procfs::collect_samples();
+        let samples = procfs::collect_samples(args.include_cmdline);
         if let Err(e) = db::insert_samples(&mut conn, &samples) {
             eprintln!("memdar: db error: {e}");
         }
 
         if last_prune.elapsed() > Duration::from_secs(3600) {
-            if let Ok(removed) = db::prune(&conn, retain) {
-                if removed > 0 {
-                    println!("memdar: pruned {removed} old rows");
-                }
+            if let Ok(removed) = db::prune(&conn, retain)
+                && removed > 0
+            {
+                println!("memdar: pruned {removed} old rows");
             }
             last_prune = Instant::now();
         }
 
         let elapsed = start.elapsed();
         if elapsed < interval {
-            std::thread::sleep(interval - elapsed);
+            std::thread::park_timeout(interval - elapsed);
         }
     }
     println!("\nmemdar: daemon stopped cleanly");
@@ -61,7 +71,11 @@ pub fn report(args: ReportArgs, db_path: &Path) -> Result<()> {
         GroupBy::Cmdline => "cmdline",
     };
 
-    let query = format!("SELECT ts, {col}, pss_kb FROM samples WHERE ts >= ?1");
+    let key = match args.by {
+        GroupBy::Comm => "comm",
+        GroupBy::Cmdline => "COALESCE(NULLIF(cmdline, ''), comm)",
+    };
+    let query = format!("SELECT ts, {key}, pss_kb FROM samples WHERE ts >= ?1");
     let mut stmt = conn.prepare(&query)?;
     let mut rows = stmt.query(params![since_ts])?;
 
@@ -70,7 +84,7 @@ pub fn report(args: ReportArgs, db_path: &Path) -> Result<()> {
         let ts: f64 = row.get(0)?;
         let key: String = row.get(1)?;
         let pss: u64 = row.get(2)?;
-        by_ts.entry(ts as u64).or_default().push((key, pss));
+        by_ts.entry(ts.to_bits()).or_default().push((key, pss));
     }
 
     if by_ts.is_empty() {
@@ -84,7 +98,7 @@ pub fn report(args: ReportArgs, db_path: &Path) -> Result<()> {
     let mut max_pss: HashMap<String, u64> = HashMap::new();
 
     for list in by_ts.values_mut() {
-        list.sort_by(|a, b| b.1.cmp(&a.1));
+        list.sort_by_key(|a| std::cmp::Reverse(a.1));
         for (key, _) in list.iter().take(args.top_n_per_snapshot) {
             *hit_counts.entry(key.clone()).or_default() += 1;
         }
@@ -191,8 +205,8 @@ pub fn top(args: TopArgs, db_path: &Path) -> Result<()> {
         .unwrap_or(1);
     let n_snapshots = if n_snapshots == 0 { 1 } else { n_snapshots } as f64;
 
-    let mut now_samples = procfs::collect_samples();
-    now_samples.sort_by(|a, b| b.pss_kb.cmp(&a.pss_kb));
+    let mut now_samples = procfs::collect_samples(false);
+    now_samples.sort_by_key(|a| std::cmp::Reverse(a.pss_kb));
 
     let header = format!(
         "{:>7}  {:>8}  {:>18}  comm",

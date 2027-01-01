@@ -13,6 +13,15 @@ use cli::{Cli, Commands};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if matches!(
+        &cli.command,
+        None | Some(Commands::Run(_) | Commands::Top(_))
+    ) {
+        anyhow::ensure!(
+            std::path::Path::new("/proc/self/status").is_file(),
+            "Live monitoring requires Linux procfs"
+        );
+    }
     let db_path = cli.db.unwrap_or_else(db::default_path);
 
     match cli.command {

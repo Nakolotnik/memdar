@@ -19,6 +19,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    #[command(about = "Record process memory in SQLite")]
     Run(RunArgs),
     /// Inspect the lowest available memory in a recent window or a specific local time.
     Rewind {
@@ -28,14 +29,22 @@ pub enum Commands {
         #[arg(long)]
         at: Option<String>,
     },
+    #[command(about = "Rank frequent memory consumers")]
     Report(ReportArgs),
+    #[command(about = "Find sustained memory growth")]
     Leaks(LeaksArgs),
+    #[command(about = "Compare live memory with history")]
     Top(TopArgs),
+    #[command(about = "Delete old samples")]
     Prune(PruneArgs),
 }
 
 #[derive(Args)]
 pub struct RunArgs {
+    #[arg(long, help = "Record one snapshot and exit")]
+    pub once: bool,
+    #[arg(long, help = "Store process arguments in SQLite (may include secrets)")]
+    pub include_cmdline: bool,
     #[arg(long, default_value = "15.0")]
     pub interval: f64,
     #[arg(long, default_value = "14d")]
@@ -98,15 +107,18 @@ pub fn parse_duration(s: &str) -> Result<Duration> {
     let unit_start = s.char_indices().last().map_or(0, |(i, _)| i);
     let (num_part, unit) = s.split_at(unit_start);
     let n: u64 = num_part.parse().context("Invalid duration number")?;
-    let secs = match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        "d" => n * 86400,
-        "w" => n * 604800,
+    let scale = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        "w" => 604800,
         _ => bail!("Unknown duration unit: '{unit}'. Use s, m, h, d, w"),
     };
-    Ok(Duration::from_secs(secs))
+    anyhow::ensure!(n > 0, "Duration must be positive");
+    Ok(Duration::from_secs(
+        n.checked_mul(scale).context("Duration too large")?,
+    ))
 }
 
 #[cfg(test)]
@@ -129,6 +141,8 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(parse_duration("").is_err());
+        assert!(parse_duration("0s").is_err());
+        assert!(parse_duration("18446744073709551615w").is_err());
         assert!(parse_duration("10").is_err());
         assert!(parse_duration("xh").is_err());
         assert!(parse_duration("5y").is_err());

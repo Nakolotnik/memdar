@@ -242,7 +242,7 @@ impl App {
     }
 
     pub fn refresh_data(&mut self, force_leak_scan: bool) {
-        self.set_samples(procfs::collect_samples());
+        self.set_samples(procfs::collect_samples(true));
 
         if let Some(c) = &self.conn {
             let scan_due = self
@@ -469,11 +469,11 @@ impl App {
                 match idx {
                     Some(i) => self.table_state.select(Some(i)),
                     None => {
-                        if let Some(pid) = self.selected_process_pid {
-                            if !self.samples.iter().any(|s| s.pid == pid) {
-                                self.status_msg =
-                                    Some(("Selected process exited".to_string(), Instant::now()));
-                            }
+                        if let Some(pid) = self.selected_process_pid
+                            && !self.samples.iter().any(|s| s.pid == pid)
+                        {
+                            self.status_msg =
+                                Some(("Selected process exited".to_string(), Instant::now()));
                         }
                         match self
                             .selected_process_pid
@@ -810,12 +810,11 @@ fn run_loop(
 
         terminal.draw(|f| ui(f, app))?;
 
-        if event::poll(Duration::from_millis(100))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat {
-                    app.handle_key(key.code);
-                }
-            }
+        if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+            && (key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat)
+        {
+            app.handle_key(key.code);
         }
 
         if app.should_quit {
