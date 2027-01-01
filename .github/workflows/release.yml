@@ -65,13 +65,13 @@ jobs:
         run: |
           bin=target/${{ matrix.target }}/release/memdar
           file "$bin"
-          file "$bin" | grep -qE 'static(-pie)? linked'
+          file "$bin" | grep -qE 'static(ally|-pie)? linked'
           "$bin" --version
       - name: Package
         run: |
           name=memdar-$TAG-${{ matrix.target }}
           mkdir -p "dist/$name"
-          cp target/${{ matrix.target }}/release/memdar "dist/$name/"
+          cp LICENSE README.md target/${{ matrix.target }}/release/memdar "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
@@ -94,7 +94,18 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
-          generate_release_notes: true
+          name: memdar ${{ env.TAG }}
+          body: |
+            First release of memdar, a Linux terminal monitor that records process memory in SQLite.
+
+            - Browse the process tree, filter by name and inspect memory use.
+            - Record a single snapshot with `memdar run --once` or keep a history with `memdar run`.
+            - Use `memdar rewind` to investigate low memory and `memdar leaks` to find sustained growth.
+            - Process arguments stay out of new recordings unless you pass `--include-cmdline`.
+
+            **Linux downloads** — choose `x86_64` for Intel/AMD or `aarch64` for ARM64. Each static musl archive includes the executable, README and MIT license. Download the matching checksum and run `sha256sum -c <archive>.sha256` before extracting.
+
+            [Installation and usage](https://github.com/Nakolotnik/memdar/blob/${{ env.TAG }}/README.md)
           files: |
             dist/*.tar.gz
             dist/*.sha256

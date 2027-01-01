@@ -6,10 +6,19 @@
 
 ## Try it
 
-On Linux with Rust 1.88 or newer and a C compiler, run
+Download the Linux archive for your architecture and its matching `.sha256` file from [GitHub Releases](https://github.com/Nakolotnik/memdar/releases/latest). In the download directory, run
 
 ```sh
-cargo install --locked --git https://github.com/Nakolotnik/memdar.git
+name="memdar-v0.1.0-$(uname -m)-unknown-linux-musl"
+sha256sum -c "$name.tar.gz.sha256"
+tar -xzf "$name.tar.gz"
+"./$name/memdar" --version
+```
+
+To build from source on Linux with Rust 1.88 or newer and a C compiler, run
+
+```sh
+cargo install --locked --tag v0.1.0 --git https://github.com/Nakolotnik/memdar.git
 memdar run --once
 memdar rewind
 ```
@@ -45,3 +54,7 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+## License
+
+[MIT](LICENSE) © 2027 Nakolotnik

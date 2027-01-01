@@ -1,6 +1,7 @@
 [package]
 name = "memdar"
 version = "0.1.0"
+license = "MIT"
 edition = "2024"
 rust-version = "1.88"
 description = "Memory radar for Linux: tracks PSS trends and hunts leaking processes"
